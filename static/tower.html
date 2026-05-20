@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>人間タワーバトル</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script defer src="/matter.min.js"></script>
+    <script defer src="/tower.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Webcam Game</p>
+        <h1>人間タワーバトル</h1>
+      </div>
+      <nav class="page-nav" aria-label="ページ移動">
+        <a href="/">モニター</a>
+        <a href="/tower.html" aria-current="page">バトル</a>
+      </nav>
+      <div class="clock" id="clock">--:--:--</div>
+    </header>
+
+    <main class="tower-layout">
+      <section class="camera-panel tower-camera-panel" aria-label="Jetson Nano カメラ">
+        <div class="panel-header">
+          <div>
+            <p class="eyebrow">Jetson Nano</p>
+            <h2>カメラ</h2>
+          </div>
+          <div class="count-badge">
+            <span id="peopleCount">0</span>
+            <small>人</small>
+          </div>
+        </div>
+
+        <div class="video-frame tower-video-frame">
+          <img id="camera" alt="Jetson Nano camera stream">
+          <div class="camera-empty" id="cameraEmpty">Jetson Nano カメラ未起動</div>
+        </div>
+
+        <div class="toolbar">
+          <button class="primary" id="startCamera" type="button">カメラ開始</button>
+          <button id="stopCamera" type="button" disabled>停止</button>
+          <button id="dropPiece" type="button" disabled>切り取って落とす</button>
+          <button id="resetGame" type="button">リセット</button>
+          <label class="threshold">
+            <span>検出しきい値</span>
+            <input id="scoreThreshold" type="range" min="0.35" max="0.85" step="0.01" value="0.55">
+            <strong id="scoreValue">0.55</strong>
+          </label>
+        </div>
+
+        <p class="status-line" id="visionStatus">Jetson Nano のカメラ待機中</p>
+      </section>
+
+      <section class="battle-panel" aria-label="人間タワーバトル">
+        <div class="panel-header">
+          <div>
+            <p class="eyebrow">Human Tower</p>
+            <h2>バトル</h2>
+          </div>
+          <div class="turn-badge" id="turnBadge">赤チーム</div>
+        </div>
+
+        <div class="score-grid" aria-label="スコア">
+          <div class="team-score red active" id="redScorePanel">
+            <span>赤</span>
+            <strong id="redScore">0</strong>
+          </div>
+          <div class="team-score blue" id="blueScorePanel">
+            <span>青</span>
+            <strong id="blueScore">0</strong>
+          </div>
+          <div class="tower-stat">
+            <span>高さ</span>
+            <strong id="towerHeight">0</strong>
+          </div>
+          <div class="tower-stat">
+            <span>落下</span>
+            <strong id="stabilityValue">0</strong>
+          </div>
+        </div>
+
+        <div class="tower-stage">
+          <canvas id="towerCanvas" width="820" height="620" aria-label="人間タワー"></canvas>
+        </div>
+
+        <p class="status-line" id="gameStatus">赤チームの番</p>
+      </section>
+    </main>
+  </body>
+</html>

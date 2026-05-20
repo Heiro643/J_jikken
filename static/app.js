@@ -1,0 +1,379 @@
+"use strict";
+
+const elements = {
+  clock: document.getElementById("clock"),
+  camera: document.getElementById("camera"),
+  cameraEmpty: document.getElementById("cameraEmpty"),
+  startCamera: document.getElementById("startCamera"),
+  stopCamera: document.getElementById("stopCamera"),
+  peopleCount: document.getElementById("peopleCount"),
+  scoreThreshold: document.getElementById("scoreThreshold"),
+  scoreValue: document.getElementById("scoreValue"),
+  visionStatus: document.getElementById("visionStatus"),
+  refreshCo2: document.getElementById("refreshCo2"),
+  co2Value: document.getElementById("co2Value"),
+  co2Band: document.getElementById("co2Band"),
+  temperatureValue: document.getElementById("temperatureValue"),
+  humidityValue: document.getElementById("humidityValue"),
+  co2Updated: document.getElementById("co2Updated"),
+  sensorValue: document.getElementById("sensorValue"),
+  sensorList: document.getElementById("sensorList"),
+  co2Status: document.getElementById("co2Status"),
+  co2History: document.getElementById("co2History"),
+};
+
+const state = {
+  cameraActive: false,
+  visionTimer: null,
+  visionPolling: false,
+  visionInFlight: false,
+  co2History: [],
+};
+
+function formatClock() {
+  const now = new Date();
+  elements.clock.textContent = now.toLocaleTimeString("ja-JP", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function formatDateTime(value) {
+  if (!value) {
+    return "--";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return String(value);
+  }
+  return date.toLocaleTimeString("ja-JP", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+
+async function fetchJsonWithTimeout(url, timeoutMs) {
+  const options = { cache: "no-store" };
+  let timer = null;
+  if ("AbortController" in window) {
+    const controller = new AbortController();
+    options.signal = controller.signal;
+    timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  }
+  try {
+    const response = await fetch(url, options);
+    return response.json();
+  } finally {
+    if (timer !== null) {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
+function scheduleVisionPoll(delayMs) {
+  if (!state.visionPolling) {
+    return;
+  }
+  if (state.visionTimer) {
+    window.clearTimeout(state.visionTimer);
+  }
+  state.visionTimer = window.setTimeout(refreshVision, delayMs);
+}
+
+function setVisionStatus(message) {
+  elements.visionStatus.textContent = message;
+}
+
+function setCameraButtons(active) {
+  elements.startCamera.disabled = active;
+  elements.stopCamera.disabled = !active;
+}
+
+function startVisionPolling() {
+  stopVisionPolling();
+  state.visionPolling = true;
+  refreshVision();
+}
+
+function stopVisionPolling() {
+  state.visionPolling = false;
+  if (state.visionTimer) {
+    window.clearTimeout(state.visionTimer);
+    state.visionTimer = null;
+  }
+}
+
+async function refreshVision() {
+  if (state.visionInFlight) {
+    scheduleVisionPoll(250);
+    return;
+  }
+  state.visionInFlight = true;
+  try {
+    const data = await fetchJsonWithTimeout("/api/vision", 2500);
+    elements.peopleCount.textContent = String(data.count || 0);
+    if (state.cameraActive || data.active) {
+      const updated = data.updated_at ? ` / ${formatDateTime(data.updated_at)}` : "";
+      setVisionStatus(data.ok ? `Jetson Nano カメラ稼働中${updated}` : data.message || "Jetson Nano カメラ待機中");
+    }
+  } catch (error) {
+    if (state.cameraActive) {
+      const message = error.name === "AbortError" ? "人数取得タイムアウト" : `人数取得エラー: ${error.message}`;
+      setVisionStatus(message);
+    }
+  } finally {
+    state.visionInFlight = false;
+    scheduleVisionPoll(1000);
+  }
+}
+
+async function startCamera() {
+  const threshold = Number(elements.scoreThreshold.value).toFixed(2);
+  state.cameraActive = true;
+  setCameraButtons(true);
+  elements.cameraEmpty.classList.add("hidden");
+  elements.camera.src = `/camera.mjpg?threshold=${encodeURIComponent(threshold)}&ts=${Date.now()}`;
+  setVisionStatus("Jetson Nano のカメラを起動中");
+  startVisionPolling();
+}
+
+async function stopCamera() {
+  state.cameraActive = false;
+  stopVisionPolling();
+  elements.camera.removeAttribute("src");
+  elements.cameraEmpty.classList.remove("hidden");
+  setCameraButtons(false);
+  elements.peopleCount.textContent = "0";
+  setVisionStatus("Jetson Nano カメラ停止中");
+  try {
+    await fetch("/api/camera/stop", { cache: "no-store" });
+  } catch (_error) {
+    // The stream may already be closed; the visible stopped state is still correct.
+  }
+}
+
+function co2Band(ppm) {
+  if (typeof ppm !== "number") {
+    return { label: "未取得", className: "unknown" };
+  }
+  if (ppm < 800) {
+    return { label: "良好", className: "good" };
+  }
+  if (ppm < 1000) {
+    return { label: "注意", className: "watch" };
+  }
+  if (ppm < 1500) {
+    return { label: "換気推奨", className: "watch" };
+  }
+  return { label: "要換気", className: "bad" };
+}
+
+function drawHistory() {
+  const canvas = elements.co2History;
+  const ctx = canvas.getContext("2d");
+  const dpr = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth || 720;
+  const height = canvas.clientHeight || 160;
+  if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = "#fbfcfd";
+  ctx.fillRect(0, 0, width, height);
+
+  const padding = { top: 14, right: 14, bottom: 24, left: 42 };
+  const values = state.co2History.map((item) => item.value);
+  const min = Math.min(400, ...values);
+  const max = Math.max(1600, ...values);
+  const span = max - min || 1;
+  const plotWidth = width - padding.left - padding.right;
+  const plotHeight = height - padding.top - padding.bottom;
+
+  ctx.strokeStyle = "#d9e2e6";
+  ctx.lineWidth = 1;
+  [800, 1000, 1500].forEach((lineValue) => {
+    const y = padding.top + plotHeight - ((lineValue - min) / span) * plotHeight;
+    ctx.beginPath();
+    ctx.moveTo(padding.left, y);
+    ctx.lineTo(width - padding.right, y);
+    ctx.stroke();
+  });
+
+  ctx.fillStyle = "#667780";
+  ctx.font = "12px system-ui, sans-serif";
+  ctx.textAlign = "right";
+  [800, 1000, 1500].forEach((lineValue) => {
+    const y = padding.top + plotHeight - ((lineValue - min) / span) * plotHeight;
+    ctx.fillText(String(lineValue), padding.left - 8, y - 7);
+  });
+
+  if (values.length < 2) {
+    ctx.textAlign = "center";
+    ctx.fillText("CO2 履歴", width / 2, height / 2);
+    return;
+  }
+
+  ctx.strokeStyle = "#0d7f7a";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  state.co2History.forEach((item, index) => {
+    const x = padding.left + (index / Math.max(1, state.co2History.length - 1)) * plotWidth;
+    const y = padding.top + plotHeight - ((item.value - min) / span) * plotHeight;
+    if (index === 0) {
+      ctx.moveTo(x, y);
+    } else {
+      ctx.lineTo(x, y);
+    }
+  });
+  ctx.stroke();
+
+  const last = state.co2History[state.co2History.length - 1];
+  const x = padding.left + plotWidth;
+  const y = padding.top + plotHeight - ((last.value - min) / span) * plotHeight;
+  ctx.fillStyle = "#0d7f7a";
+  ctx.beginPath();
+  ctx.arc(x, y, 5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function sameSensor(a, b) {
+  if (!a || !b) {
+    return false;
+  }
+  return (a.number && a.number === b.number) || (a.name === b.name && a.timestamp === b.timestamp);
+}
+
+function renderSensorList(sensors, selected) {
+  const list = elements.sensorList;
+  list.innerHTML = "";
+  if (!Array.isArray(sensors) || sensors.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "sensor-empty";
+    empty.textContent = "センサー一覧なし";
+    list.appendChild(empty);
+    return;
+  }
+
+  sensors
+    .slice()
+    .sort((a, b) => (b.co2 || -1) - (a.co2 || -1))
+    .forEach((sensor) => {
+      const row = document.createElement("div");
+      row.className = `sensor-row${sameSensor(sensor, selected) ? " selected" : ""}`;
+
+      const main = document.createElement("div");
+      main.className = "sensor-main";
+
+      const name = document.createElement("span");
+      name.className = "sensor-name";
+      name.textContent = sensor.name || sensor.number || "Airoco sensor";
+
+      const meta = document.createElement("span");
+      meta.className = "sensor-meta";
+      const parts = [];
+      if (sensor.temperature != null) {
+        parts.push(`${sensor.temperature} ℃`);
+      }
+      if (sensor.humidity != null) {
+        parts.push(`${sensor.humidity} %`);
+      }
+      if (sensor.timestamp) {
+        parts.push(formatDateTime(sensor.timestamp));
+      }
+      meta.textContent = parts.join(" / ") || "--";
+
+      const co2 = document.createElement("div");
+      co2.className = "sensor-co2";
+      co2.textContent = sensor.co2 == null ? "-- ppm" : `${Math.round(sensor.co2)} ppm`;
+
+      main.appendChild(name);
+      main.appendChild(meta);
+      row.appendChild(main);
+      row.appendChild(co2);
+      list.appendChild(row);
+    });
+}
+
+function updateCo2View(data) {
+  const ppm = typeof data.co2 === "number" ? data.co2 : null;
+  if (ppm === null) {
+    elements.co2Value.textContent = "--";
+  } else {
+    elements.co2Value.textContent = String(Math.round(ppm));
+    state.co2History.push({ value: ppm, at: new Date() });
+    if (state.co2History.length > 36) {
+      state.co2History.shift();
+    }
+  }
+
+  const band = co2Band(ppm);
+  elements.co2Band.textContent = band.label;
+  elements.co2Band.className = `co2-band ${band.className}`;
+  elements.temperatureValue.textContent = data.temperature == null ? "--" : `${data.temperature} ℃`;
+  elements.humidityValue.textContent = data.humidity == null ? "--" : `${data.humidity} %`;
+  elements.co2Updated.textContent = formatDateTime(data.fetched_at || data.measured_at);
+  elements.sensorValue.textContent = data.sensor && data.sensor.name ? data.sensor.name : "代表値";
+  renderSensorList(data.sensors || [], data.sensor);
+
+  if (data.ok) {
+    const mode = data.demo ? "デモ値" : "Airoco";
+    elements.co2Status.textContent = `${mode}: ${formatDateTime(data.measured_at || data.fetched_at)}`;
+  } else {
+    elements.co2Status.textContent = data.message || "CO2 を取得できません";
+  }
+  drawHistory();
+}
+
+async function refreshCo2() {
+  elements.refreshCo2.disabled = true;
+  elements.co2Status.textContent = "Airoco へ接続中";
+  try {
+    const response = await fetch("/api/co2", { cache: "no-store" });
+    const data = await response.json();
+    updateCo2View(data);
+  } catch (error) {
+    elements.co2Status.textContent = `CO2 取得エラー: ${error.message}`;
+  } finally {
+    elements.refreshCo2.disabled = false;
+  }
+}
+
+function bindEvents() {
+  elements.startCamera.addEventListener("click", startCamera);
+  elements.stopCamera.addEventListener("click", stopCamera);
+  elements.refreshCo2.addEventListener("click", refreshCo2);
+  elements.scoreThreshold.addEventListener("input", () => {
+    elements.scoreValue.textContent = Number(elements.scoreThreshold.value).toFixed(2);
+  });
+  elements.scoreThreshold.addEventListener("change", () => {
+    if (state.cameraActive) {
+      startCamera();
+    }
+  });
+  elements.camera.addEventListener("error", () => {
+    if (state.cameraActive) {
+      setVisionStatus("Jetson Nano のカメラ映像を取得できません");
+      refreshVision();
+    }
+  });
+  window.addEventListener("resize", drawHistory);
+}
+
+async function boot() {
+  bindEvents();
+  formatClock();
+  window.setInterval(formatClock, 1000);
+  setVisionStatus("Jetson Nano のカメラ配信を開始できます");
+  refreshVision();
+  refreshCo2();
+  window.setInterval(refreshCo2, 30000);
+  drawHistory();
+}
+
+boot();
+

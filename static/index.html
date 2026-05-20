@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>人数・CO2 モニタリング</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Webcam + Airoco</p>
+        <h1>室内モニタリング</h1>
+      </div>
+      <nav class="page-nav" aria-label="ページ移動">
+        <a href="/" aria-current="page">モニター</a>
+        <a href="/tower.html">バトル</a>
+      </nav>
+      <div class="clock" id="clock">--:--:--</div>
+    </header>
+
+    <main class="dashboard">
+      <section class="camera-panel" aria-label="人数推定">
+        <div class="panel-header">
+          <div>
+            <p class="eyebrow">People Count</p>
+            <h2>人数把握</h2>
+          </div>
+          <div class="count-badge">
+            <span id="peopleCount">0</span>
+            <small>人</small>
+          </div>
+        </div>
+
+        <div class="video-frame">
+          <img id="camera" alt="Jetson Nano camera stream">
+          <div class="camera-empty" id="cameraEmpty">Jetson Nano カメラ未起動</div>
+        </div>
+
+        <div class="toolbar">
+          <button class="primary" id="startCamera" type="button">カメラ開始</button>
+          <button id="stopCamera" type="button" disabled>停止</button>
+          <label class="threshold">
+            <span>検出しきい値</span>
+            <input id="scoreThreshold" type="range" min="0.35" max="0.85" step="0.01" value="0.55">
+            <strong id="scoreValue">0.55</strong>
+          </label>
+        </div>
+
+        <p class="status-line" id="visionStatus">Jetson Nano のカメラ待機中</p>
+      </section>
+
+      <section class="sensor-panel" aria-label="Airoco CO2">
+        <div class="panel-header">
+          <div>
+            <p class="eyebrow">Airoco</p>
+            <h2>CO2 濃度</h2>
+          </div>
+          <button id="refreshCo2" type="button">更新</button>
+        </div>
+
+        <div class="co2-readout" id="co2Readout">
+          <div>
+            <span class="co2-value" id="co2Value">--</span>
+            <span class="co2-unit">ppm</span>
+          </div>
+          <span class="co2-band unknown" id="co2Band">取得中</span>
+        </div>
+
+        <div class="metrics">
+          <div>
+            <span>温度</span>
+            <strong id="temperatureValue">--</strong>
+          </div>
+          <div>
+            <span>湿度</span>
+            <strong id="humidityValue">--</strong>
+          </div>
+          <div>
+            <span>更新</span>
+            <strong id="co2Updated">--</strong>
+          </div>
+          <div>
+            <span>代表センサー</span>
+            <strong id="sensorValue">--</strong>
+          </div>
+        </div>
+
+        <div class="sensor-list" id="sensorList" aria-label="Airoco センサー一覧"></div>
+        <canvas class="history" id="co2History" width="720" height="220" aria-label="CO2 履歴"></canvas>
+        <p class="status-line" id="co2Status">Airoco へ接続中</p>
+      </section>
+    </main>
+  </body>
+</html>
+
