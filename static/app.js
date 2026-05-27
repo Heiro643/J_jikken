@@ -20,6 +20,10 @@ const elements = {
   sensorList: document.getElementById("sensorList"),
   co2Status: document.getElementById("co2Status"),
   co2History: document.getElementById("co2History"),
+  congestionLevel: document.getElementById("congestionLevel"),
+  congestionScore: document.getElementById("congestionScore"),
+  congestionBasis: document.getElementById("congestionBasis"),
+  congestionScale: document.getElementById("congestionScale"),
 };
 
 const state = {
@@ -28,7 +32,17 @@ const state = {
   visionPolling: false,
   visionInFlight: false,
   co2History: [],
+  peopleCount: 0,
+  latestCo2: null,
 };
+
+const CONGESTION_LEVELS = [
+  { key: "clear", label: "すいてる", min: 0, className: "clear" },
+  { key: "calm", label: "ゆったり", min: 20, className: "calm" },
+  { key: "lively", label: "にぎやか", min: 40, className: "lively" },
+  { key: "crowded", label: "混雑", min: 60, className: "crowded" },
+  { key: "packed", label: "超満員", min: 80, className: "packed" },
+];
 
 function formatClock() {
   const now = new Date();
@@ -114,7 +128,10 @@ async function refreshVision() {
   state.visionInFlight = true;
   try {
     const data = await fetchJsonWithTimeout("/api/vision", 2500);
-    elements.peopleCount.textContent = String(data.count || 0);
+    const count = Number(data.count) || 0;
+    state.peopleCount = count;
+    elements.peopleCount.textContent = String(count);
+    updateCongestionView();
     if (state.cameraActive || data.active) {
       const updated = data.updated_at ? ` / ${formatDateTime(data.updated_at)}` : "";
       setVisionStatus(data.ok ? `Jetson Nano カメラ稼働中${updated}` : data.message || "Jetson Nano カメラ待機中");
@@ -146,7 +163,9 @@ async function stopCamera() {
   elements.camera.removeAttribute("src");
   elements.cameraEmpty.classList.remove("hidden");
   setCameraButtons(false);
+  state.peopleCount = 0;
   elements.peopleCount.textContent = "0";
+  updateCongestionView();
   setVisionStatus("Jetson Nano カメラ停止中");
   try {
     await fetch("/api/camera/stop", { cache: "no-store" });
@@ -169,6 +188,94 @@ function co2Band(ppm) {
     return { label: "換気推奨", className: "watch" };
   }
   return { label: "要換気", className: "bad" };
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function scaleClamped(value, min, max) {
+  if (!Number.isFinite(value) || max <= min) {
+    return 0;
+  }
+  return clamp((value - min) / (max - min), 0, 1);
+}
+
+function percentile(values, ratio) {
+  const clean = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (clean.length === 0) {
+    return null;
+  }
+  const index = (clean.length - 1) * ratio;
+  const lower = Math.floor(index);
+  const upper = Math.ceil(index);
+  if (lower === upper) {
+    return clean[lower];
+  }
+  return clean[lower] + (clean[upper] - clean[lower]) * (index - lower);
+}
+
+function co2Values() {
+  return state.co2History.map((item) => Number(item.value)).filter(Number.isFinite);
+}
+
+function recentCo2Trend(values) {
+  if (values.length < 3) {
+    return null;
+  }
+  const compareIndex = Math.max(0, values.length - 6);
+  return values[values.length - 1] - values[compareIndex];
+}
+
+function congestionLevelForScore(score) {
+  return CONGESTION_LEVELS.reduce((selected, level) => (score >= level.min ? level : selected), CONGESTION_LEVELS[0]);
+}
+
+function renderCongestionScale(activeKey) {
+  elements.congestionScale.innerHTML = "";
+  CONGESTION_LEVELS.forEach((level) => {
+    const step = document.createElement("div");
+    const active = level.key === activeKey;
+    step.className = `congestion-step anime-level-font ${level.className}${active ? " active" : ""}`;
+    step.textContent = level.label;
+    step.setAttribute("aria-current", active ? "true" : "false");
+    elements.congestionScale.appendChild(step);
+  });
+}
+
+function updateCongestionView() {
+  const ppm = state.latestCo2;
+  if (typeof ppm !== "number") {
+    elements.congestionLevel.textContent = "判定中";
+    elements.congestionLevel.className = "congestion-level anime-level-font unknown";
+    elements.congestionScore.textContent = "--";
+    elements.congestionScore.className = "congestion-score unknown";
+    elements.congestionBasis.textContent = "人数・CO2 履歴を待機中";
+    renderCongestionScale(null);
+    return;
+  }
+
+  const count = Math.max(0, Number(state.peopleCount) || 0);
+  const values = co2Values();
+  const baseline = values.length >= 4 ? percentile(values, 0.2) : null;
+  const trend = recentCo2Trend(values);
+
+  const co2Score = scaleClamped(ppm, 600, 1500) * 48;
+  const baselineScore = baseline === null ? 0 : scaleClamped(ppm - baseline, 60, 520) * 24;
+  const trendScore = trend === null ? 0 : scaleClamped(trend, 20, 180) * 12;
+  const peopleScore = count <= 0 ? 0 : Math.min(32, 10 + count * 7);
+  const score = Math.round(clamp(co2Score + baselineScore + trendScore + peopleScore, 0, 100));
+  const level = congestionLevelForScore(score);
+
+  const baselineText = baseline === null ? "履歴基準 --" : `履歴基準 ${Math.round(baseline)} ppm`;
+  const trendText = trend === null ? "直近変化 --" : `直近変化 ${trend >= 0 ? "+" : ""}${Math.round(trend)} ppm`;
+
+  elements.congestionLevel.textContent = level.label;
+  elements.congestionLevel.className = `congestion-level anime-level-font ${level.className}`;
+  elements.congestionScore.textContent = `${score}/100`;
+  elements.congestionScore.className = `congestion-score ${level.className}`;
+  elements.congestionBasis.textContent = `人数 ${count}人 / CO2 ${Math.round(ppm)} ppm / ${baselineText} / ${trendText}`;
+  renderCongestionScale(level.key);
 }
 
 function drawHistory() {
@@ -301,6 +408,7 @@ function renderSensorList(sensors, selected) {
 
 function updateCo2View(data) {
   const ppm = typeof data.co2 === "number" ? data.co2 : null;
+  state.latestCo2 = ppm;
   if (ppm === null) {
     elements.co2Value.textContent = "--";
   } else {
@@ -326,6 +434,7 @@ function updateCo2View(data) {
   } else {
     elements.co2Status.textContent = data.message || "CO2 を取得できません";
   }
+  updateCongestionView();
   drawHistory();
 }
 
@@ -369,6 +478,8 @@ async function boot() {
   formatClock();
   window.setInterval(formatClock, 1000);
   setVisionStatus("Jetson Nano のカメラ配信を開始できます");
+  renderCongestionScale(null);
+  updateCongestionView();
   refreshVision();
   refreshCo2();
   window.setInterval(refreshCo2, 30000);

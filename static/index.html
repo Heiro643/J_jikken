@@ -21,6 +21,23 @@
     </header>
 
     <main class="dashboard">
+      <section class="congestion-panel" aria-label="混雑レベル">
+        <div class="panel-header">
+          <div>
+            <p class="eyebrow">Congestion</p>
+            <h2>混雑レベル</h2>
+          </div>
+          <div class="congestion-score" id="congestionScore">--</div>
+        </div>
+
+        <div class="congestion-readout">
+          <div class="congestion-level anime-level-font unknown" id="congestionLevel">判定中</div>
+          <div class="congestion-scale" id="congestionScale" aria-label="混雑レベル一覧"></div>
+        </div>
+
+        <p class="status-line" id="congestionBasis">人数・CO2 履歴を待機中</p>
+      </section>
+
       <section class="camera-panel" aria-label="人数推定">
         <div class="panel-header">
           <div>

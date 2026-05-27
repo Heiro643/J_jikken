@@ -6,13 +6,15 @@ Jetson Nano に接続された Web カメラで人数を推定し、Airoco の�
 
 - `server.py`: HTTP サーバー。Airoco API の取得、Jetson Nano のカメラ取得、OpenCV による人数推定、MJPEG 配信を担当します。
 - `static/index.html`: モニタリング画面本体。
-- `static/app.js`: Jetson カメラ配信の開始/停止、人数表示、CO2 更新処理。
+- `static/app.js`: Jetson カメラ配信の開始/停止、人数表示、CO2 更新処理、混雑レベル推定。
 - `static/tower.html`: Jetson カメラを使った人間タワーバトル画面。
 - `static/matter.min.js`: 人物ピースの落下・衝突に使う Matter.js。
 - `static/tower.js`: 人物切り抜きピースの投下、物理シミュレーション、赤青チームの管理。
 - `static/styles.css`: ダッシュボードとバトル画面の表示。
 
 人物検出は Jetson Nano 側の OpenCV HOG 人検出を使います。フレームの明るさ補正、信頼度フィルタ、重複枠の統合、短時間の追跡補正で検出を安定させます。ブラウザ側のカメラ API は使いません。
+
+混雑レベルは、検出人数、現在の CO2 濃度、ブラウザで蓄積した直近の Airoco CO2 履歴から算出します。履歴の 20 パーセンタイルを基準値にし、現在値との差分と直近変化量を加味して `すいてる` から `超満員` までの 5 段階で表示します。
 
 ## 起動
 
