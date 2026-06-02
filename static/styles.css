@@ -30,8 +30,19 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
+}
+
+select {
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 0 6px;
+  cursor: pointer;
 }
 
 button {
@@ -341,6 +352,24 @@ h2 {
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 14px;
+}
+
+.camera-source {
+  display: grid;
+  grid-template-columns: auto minmax(110px, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 10px;
+  color: var(--muted);
+}
+
+.camera-source button {
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 0.9rem;
 }
 
 .threshold {

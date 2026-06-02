@@ -6,6 +6,8 @@ const elements = {
   cameraEmpty: document.getElementById("cameraEmpty"),
   startCamera: document.getElementById("startCamera"),
   stopCamera: document.getElementById("stopCamera"),
+  cameraSource: document.getElementById("cameraSource"),
+  refreshSources: document.getElementById("refreshSources"),
   peopleCount: document.getElementById("peopleCount"),
   scoreThreshold: document.getElementById("scoreThreshold"),
   scoreValue: document.getElementById("scoreValue"),
@@ -144,6 +146,57 @@ async function refreshVision() {
   } finally {
     state.visionInFlight = false;
     scheduleVisionPoll(1000);
+  }
+}
+
+async function loadCameraSourceList() {
+  try {
+    const [sourcesData, visionData] = await Promise.all([
+      fetchJsonWithTimeout("/api/camera/sources", 5000),
+      fetchJsonWithTimeout("/api/vision", 2500),
+    ]);
+    const currentSource = visionData && visionData.source ? String(visionData.source) : "";
+    const select = elements.cameraSource;
+    select.innerHTML = "";
+    const sources = sourcesData && Array.isArray(sourcesData.sources) ? sourcesData.sources : [];
+    if (!sources.length) {
+      sources.push({ value: "0", label: "カメラ 0" });
+    }
+    sources.forEach((src) => {
+      const opt = document.createElement("option");
+      opt.value = src.value;
+      opt.textContent = src.label;
+      if (src.value === currentSource) {
+        opt.selected = true;
+      }
+      select.appendChild(opt);
+    });
+  } catch (_error) {
+    if (!elements.cameraSource.options.length) {
+      const opt = document.createElement("option");
+      opt.value = "0";
+      opt.textContent = "カメラ 0";
+      elements.cameraSource.appendChild(opt);
+    }
+  }
+}
+
+async function switchCameraSource(source) {
+  const wasActive = state.cameraActive;
+  if (wasActive) {
+    await stopCamera();
+  }
+  try {
+    await fetch("/api/camera/source", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source }),
+    });
+  } catch (_error) {
+    // ignore; next camera start will use the updated source
+  }
+  if (wasActive) {
+    startCamera();
   }
 }
 
@@ -455,6 +508,13 @@ async function refreshCo2() {
 function bindEvents() {
   elements.startCamera.addEventListener("click", startCamera);
   elements.stopCamera.addEventListener("click", stopCamera);
+  elements.cameraSource.addEventListener("change", () => {
+    const source = elements.cameraSource.value;
+    if (source) {
+      switchCameraSource(source);
+    }
+  });
+  elements.refreshSources.addEventListener("click", loadCameraSourceList);
   elements.refreshCo2.addEventListener("click", refreshCo2);
   elements.scoreThreshold.addEventListener("input", () => {
     elements.scoreValue.textContent = Number(elements.scoreThreshold.value).toFixed(2);
@@ -480,6 +540,7 @@ async function boot() {
   setVisionStatus("Jetson Nano のカメラ配信を開始できます");
   renderCongestionScale(null);
   updateCongestionView();
+  loadCameraSourceList();
   refreshVision();
   refreshCo2();
   window.setInterval(refreshCo2, 30000);

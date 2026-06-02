@@ -58,6 +58,11 @@
         <div class="toolbar">
           <button class="primary" id="startCamera" type="button">カメラ開始</button>
           <button id="stopCamera" type="button" disabled>停止</button>
+          <label class="camera-source">
+            <span>カメラ</span>
+            <select id="cameraSource"></select>
+            <button id="refreshSources" type="button" title="カメラ一覧を更新">↺</button>
+          </label>
           <label class="threshold">
             <span>検出しきい値</span>
             <input id="scoreThreshold" type="range" min="0.35" max="0.85" step="0.01" value="0.55">

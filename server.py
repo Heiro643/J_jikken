@@ -80,6 +80,42 @@ _CACHE = {
 CAMERA = None
 
 
+_YOLO_CFG_URL = "https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov4-tiny.cfg"
+_YOLO_WEIGHTS_URL = "https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-tiny.weights"
+
+
+def _is_jetson():
+    return os.path.exists("/etc/nv_tegra_release")
+
+
+def _best_dnn_backend(cv2):
+    if _is_jetson() and hasattr(cv2.dnn, "DNN_BACKEND_CUDA") and hasattr(cv2.dnn, "DNN_TARGET_CUDA"):
+        return cv2.dnn.DNN_BACKEND_CUDA, cv2.dnn.DNN_TARGET_CUDA, "cuda"
+    return cv2.dnn.DNN_BACKEND_OPENCV, cv2.dnn.DNN_TARGET_CPU, "cpu"
+
+
+def _download_file(url, dest_path):
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+    tmp_path = dest_path + ".tmp"
+    try:
+        req = Request(url, headers={"User-Agent": "ex1-iot-dashboard/1.0"})
+        with urlopen(req, timeout=120) as response:
+            with open(tmp_path, "wb") as fp:
+                while True:
+                    chunk = response.read(65536)
+                    if not chunk:
+                        break
+                    fp.write(chunk)
+        os.replace(tmp_path, dest_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
 def load_env_file(path):
     if not os.path.exists(path):
         return
@@ -467,40 +503,52 @@ def cached_co2_payload():
 
 
 
+_CAMERA_RUNNING_MSG = "camera running"
+_DEFAULT_CAMERA_SOURCE = "/dev/video0" if sys.platform.startswith("linux") else "0"
+_CAMERA_OPEN_ERROR_FMT = {
+    "darwin": "カメラを開けません (デバイス: {0})。macOS のカメラ権限を確認してください: システム設定 → プライバシーとセキュリティ → カメラ",
+}.get(sys.platform, "カメラを開けません。デバイス({0})、接続、権限、CAMERA_SOURCE を確認してください。")
+
+
 class JetsonCamera:
     def __init__(self):
         self.lock = threading.Lock()
         self.cv2 = None
-        self.hog = None
+        self.net = None
+        self.np = None
+        self.yolo_output_layers = []
+        self.backend_name = "cpu"
         self.capture = None
         self.frame_id = 0
         self.last_boxes = []
         self.last_box_scores = []
         self.last_count = 0
         self.last_updated_at = None
-        self.message = "Jetson camera is stopped."
+        self.message = "camera is stopped."
         self.active = False
-        self.source = os.environ.get("CAMERA_SOURCE", os.environ.get("CAMERA_INDEX", "/dev/video0")).strip() or "/dev/video0"
+        self.source = os.environ.get("CAMERA_SOURCE", os.environ.get("CAMERA_INDEX", _DEFAULT_CAMERA_SOURCE)).strip() or _DEFAULT_CAMERA_SOURCE
         self.width = int(os.environ.get("CAMERA_WIDTH", "640"))
         self.height = int(os.environ.get("CAMERA_HEIGHT", "480"))
         self.last_frame_size = (self.width, self.height)
         self.last_raw_frame = None
         self.stream_fps = float(os.environ.get("CAMERA_STREAM_FPS", "8"))
         self.detect_every = max(1, int(os.environ.get("CAMERA_DETECT_EVERY", "2")))
-        self.detect_max_width = int(os.environ.get("CAMERA_DETECT_MAX_WIDTH", "640"))
-        self.detect_win_stride = max(4, int(os.environ.get("CAMERA_DETECT_WIN_STRIDE", "4")))
-        self.detect_padding = max(0, int(os.environ.get("CAMERA_DETECT_PADDING", "16")))
-        self.detect_scale = max(1.01, float(os.environ.get("CAMERA_DETECT_SCALE", "1.03")))
+        _models_dir = os.path.join(BASE_DIR, "models")
+        self.yolo_cfg = os.environ.get("CAMERA_YOLO_CFG", os.path.join(_models_dir, "yolov4-tiny.cfg")).strip()
+        self.yolo_weights = os.environ.get("CAMERA_YOLO_WEIGHTS", os.path.join(_models_dir, "yolov4-tiny.weights")).strip()
+        self.yolo_input_size = max(32, int(os.environ.get("CAMERA_YOLO_INPUT_SIZE", "416")))
         self.min_person_height = max(1, int(os.environ.get("CAMERA_MIN_PERSON_HEIGHT", "56")))
-        self.min_person_aspect = float(os.environ.get("CAMERA_MIN_PERSON_ASPECT", "0.25"))
-        self.max_person_aspect = float(os.environ.get("CAMERA_MAX_PERSON_ASPECT", "0.85"))
-        self.min_person_area_ratio = max(0.0, float(os.environ.get("CAMERA_MIN_PERSON_AREA_RATIO", "0.003")))
+        self.min_person_aspect = float(os.environ.get("CAMERA_MIN_PERSON_ASPECT", "0.2"))
+        self.max_person_aspect = float(os.environ.get("CAMERA_MAX_PERSON_ASPECT", "1.3"))
+        self.min_person_area_ratio = max(0.0, float(os.environ.get("CAMERA_MIN_PERSON_AREA_RATIO", "0.002")))
         self.nms_iou_threshold = max(0.05, min(0.95, float(os.environ.get("CAMERA_NMS_IOU", "0.35"))))
         self.track_iou_threshold = max(0.05, min(0.95, float(os.environ.get("CAMERA_TRACK_IOU", "0.25"))))
         self.track_smoothing = max(0.0, min(1.0, float(os.environ.get("CAMERA_TRACK_SMOOTHING", "0.65"))))
         self.detection_hold_frames = max(0, int(os.environ.get("CAMERA_DETECTION_HOLD_FRAMES", "2")))
         self.missed_detections = 0
         self.jpeg_quality = int(os.environ.get("CAMERA_JPEG_QUALITY", "82"))
+        self.face_detect_enabled = os.environ.get("CAMERA_FACE_DETECT", "0").strip().lower() in ("1", "true", "yes")
+        self.face_cascade = None
 
     def _source_value(self):
         if re.fullmatch(r"\d+", self.source):
@@ -515,10 +563,48 @@ class JetsonCamera:
         except Exception as exc:
             self.message = "OpenCV を読み込めません: {0}".format(exc)
             return False
+        try:
+            import numpy as np
+        except Exception as exc:
+            self.message = "NumPy を読み込めません: {0}".format(exc)
+            return False
 
+        if not os.path.isfile(self.yolo_cfg):
+            self.message = "yolov4-tiny.cfg をダウンロード中..."
+            try:
+                _download_file(_YOLO_CFG_URL, self.yolo_cfg)
+            except Exception as exc:
+                self.message = "yolov4-tiny.cfg のダウンロードに失敗しました: {0}".format(exc)
+                return False
+
+        if not os.path.isfile(self.yolo_weights):
+            self.message = "yolov4-tiny.weights をダウンロード中 (~23 MB)..."
+            try:
+                _download_file(_YOLO_WEIGHTS_URL, self.yolo_weights)
+            except Exception as exc:
+                self.message = "yolov4-tiny.weights のダウンロードに失敗しました: {0}".format(exc)
+                return False
+
+        try:
+            net = cv2.dnn.readNet(self.yolo_weights, self.yolo_cfg)
+        except Exception as exc:
+            self.message = "YOLO モデルを読み込めません: {0}".format(exc)
+            return False
+
+        backend, target, backend_name = _best_dnn_backend(cv2)
+        net.setPreferableBackend(backend)
+        net.setPreferableTarget(target)
         self.cv2 = cv2
-        self.hog = cv2.HOGDescriptor()
-        self.hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+        self.np = np
+        self.net = net
+        self.backend_name = backend_name
+        self.yolo_output_layers = net.getUnconnectedOutLayersNames()
+
+        if self.face_detect_enabled:
+            cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+            cascade = cv2.CascadeClassifier(cascade_path)
+            self.face_cascade = cascade if not cascade.empty() else None
+
         return True
 
     def _open_locked(self):
@@ -529,14 +615,14 @@ class JetsonCamera:
             return False
 
         source_value = self._source_value()
-        if hasattr(self.cv2, "CAP_V4L2") and (isinstance(source_value, int) or str(source_value).startswith("/dev/video")):
+        if sys.platform.startswith("linux") and hasattr(self.cv2, "CAP_V4L2") and (isinstance(source_value, int) or str(source_value).startswith("/dev/video")):
             capture = self.cv2.VideoCapture(source_value, self.cv2.CAP_V4L2)
         else:
             capture = self.cv2.VideoCapture(source_value)
         if not capture.isOpened():
             self.capture = None
             self.active = False
-            self.message = "Jetson Nano のカメラを開けません。/dev/video0、USB 接続、権限、CAMERA_SOURCE を確認してください。"
+            self.message = _CAMERA_OPEN_ERROR_FMT.format(self.source)
             return False
 
         capture.set(self.cv2.CAP_PROP_FRAME_WIDTH, self.width)
@@ -544,7 +630,7 @@ class JetsonCamera:
         capture.set(self.cv2.CAP_PROP_FPS, self.stream_fps)
         self.capture = capture
         self.active = True
-        self.message = "Jetson Nano camera running"
+        self.message = _CAMERA_RUNNING_MSG
         return True
 
     def release(self):
@@ -558,7 +644,22 @@ class JetsonCamera:
             self.last_count = 0
             self.last_raw_frame = None
             self.missed_detections = 0
-            self.message = "Jetson camera is stopped."
+            self.message = "camera is stopped."
+
+    def change_source(self, new_source):
+        with self.lock:
+            if self.capture is not None:
+                self.capture.release()
+            self.capture = None
+            self.source = new_source.strip() or _DEFAULT_CAMERA_SOURCE
+            self.active = False
+            self.last_boxes = []
+            self.last_box_scores = []
+            self.last_count = 0
+            self.last_raw_frame = None
+            self.missed_detections = 0
+            self.message = "camera is stopped."
+            return self.status_locked()
 
     @staticmethod
     def _box_iou(box_a, box_b):
@@ -583,17 +684,6 @@ class JetsonCamera:
         if union <= 0:
             return 0.0
         return float(intersection) / float(union)
-
-    @staticmethod
-    def _hog_confidence(weight):
-        try:
-            if hasattr(weight, "__len__") and not isinstance(weight, (str, bytes)):
-                weight = weight[0]
-            raw_score = float(weight)
-        except Exception:
-            raw_score = 0.0
-        clipped = max(-20.0, min(20.0, raw_score))
-        return 1.0 / (1.0 + math.exp(-clipped))
 
     def _nms_boxes(self, boxes):
         selected = []
@@ -634,57 +724,60 @@ class JetsonCamera:
             smoothed.append(box)
         return smoothed
 
+    def _detect_faces_locked(self, frame, person_boxes):
+        gray = self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2GRAY)
+        gray = self.cv2.equalizeHist(gray)
+        faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(30, 30))
+        result = []
+        for (fx, fy, fw, fh) in (faces if len(faces) > 0 else []):
+            cx = fx + fw // 2
+            cy = fy + fh // 2
+            covered = any(px <= cx <= px + pw and py <= cy <= py + ph for (px, py, pw, ph, _) in person_boxes)
+            if not covered:
+                result.append((fx, fy, fw, fh, 0.6))
+        return result
+
     def _detect_people_locked(self, frame, threshold):
+        np = self.np
         height, width = frame.shape[:2]
-        scale_factor = 1.0
-        detect_frame = frame
-        if width > self.detect_max_width:
-            scale_factor = float(self.detect_max_width) / float(width)
-            detect_height = max(1, int(height * scale_factor))
-            detect_frame = self.cv2.resize(frame, (self.detect_max_width, detect_height), interpolation=self.cv2.INTER_AREA)
-
-        detect_frame = self.cv2.cvtColor(detect_frame, self.cv2.COLOR_BGR2GRAY)
-        detect_frame = self.cv2.equalizeHist(detect_frame)
-
         confidence_threshold = max(0.05, min(0.95, float(threshold)))
-        hit_threshold = max(-0.5, min(0.7, (confidence_threshold - 0.55) * 1.4))
-        rects, weights = self.hog.detectMultiScale(
-            detect_frame,
-            hitThreshold=hit_threshold,
-            winStride=(self.detect_win_stride, self.detect_win_stride),
-            padding=(self.detect_padding, self.detect_padding),
-            scale=self.detect_scale,
-            finalThreshold=0,
+
+        blob = self.cv2.dnn.blobFromImage(
+            frame, 1.0 / 255.0,
+            (self.yolo_input_size, self.yolo_input_size),
+            swapRB=True, crop=False,
         )
-        if hasattr(weights, "flatten"):
-            weights = weights.flatten()
+        self.net.setInput(blob)
+        outputs = self.net.forward(self.yolo_output_layers)
 
         boxes = []
         frame_area = float(width * height)
         min_area = frame_area * self.min_person_area_ratio
-        for index, (x, y, w, h) in enumerate(rects):
-            weight = weights[index] if index < len(weights) else 0.0
-            confidence = self._hog_confidence(weight)
-            if confidence < confidence_threshold:
-                continue
+        for output in outputs:
+            for detection in output:
+                scores = detection[5:]
+                class_id = int(np.argmax(scores))
+                confidence = float(scores[class_id])
+                if class_id != 0 or confidence < confidence_threshold:
+                    continue
+                cx = int(detection[0] * width)
+                cy = int(detection[1] * height)
+                w = int(detection[2] * width)
+                h = int(detection[3] * height)
+                x = max(0, cx - w // 2)
+                y = max(0, cy - h // 2)
+                w = min(width - x, w)
+                h = min(height - y, h)
+                aspect = float(w) / float(h) if h > 0 else 0.0
+                area = float(w * h)
+                if h < self.min_person_height or area < min_area:
+                    continue
+                if aspect < self.min_person_aspect or aspect > self.max_person_aspect:
+                    continue
+                boxes.append((x, y, w, h, confidence))
 
-            if scale_factor != 1.0:
-                x = int(round(x / scale_factor))
-                y = int(round(y / scale_factor))
-                w = int(round(w / scale_factor))
-                h = int(round(h / scale_factor))
-
-            x = max(0, min(width - 1, x))
-            y = max(0, min(height - 1, y))
-            w = max(1, min(width - x, w))
-            h = max(1, min(height - y, h))
-            aspect = float(w) / float(h)
-            area = float(w * h)
-            if h < self.min_person_height or area < min_area:
-                continue
-            if aspect < self.min_person_aspect or aspect > self.max_person_aspect:
-                continue
-            boxes.append((x, y, w, h, confidence))
+        if self.face_detect_enabled and self.face_cascade is not None:
+            boxes.extend(self._detect_faces_locked(frame, boxes))
 
         boxes = self._smooth_boxes_locked(self._nms_boxes(boxes))
         if boxes:
@@ -839,7 +932,7 @@ class JetsonCamera:
             self.last_raw_frame = frame.copy()
             self._draw_overlay_locked(frame)
             self.last_updated_at = now_iso()
-            self.message = "Jetson Nano camera running"
+            self.message = _CAMERA_RUNNING_MSG
 
             ok, encoded = self.cv2.imencode(".jpg", frame, [int(self.cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
             if not ok:
@@ -850,7 +943,7 @@ class JetsonCamera:
     def status_locked(self):
         frame_width, frame_height = self.last_frame_size
         return {
-            "ok": self.active and self.message == "Jetson Nano camera running",
+            "ok": self.active and self.message == _CAMERA_RUNNING_MSG,
             "active": self.active,
             "count": self.last_count,
             "boxes": [
@@ -870,16 +963,16 @@ class JetsonCamera:
             "updated_at": self.last_updated_at,
             "message": self.message,
             "source": self.source,
-            "detector": "opencv-hog-enhanced",
+            "detector": "yolov4-tiny",
+            "backend": self.backend_name,
             "width": self.width,
             "height": self.height,
             "stream_fps": self.stream_fps,
             "detect_every": self.detect_every,
-            "detect_max_width": self.detect_max_width,
-            "detect_win_stride": self.detect_win_stride,
-            "detect_scale": self.detect_scale,
+            "yolo_input_size": self.yolo_input_size,
             "min_person_height": self.min_person_height,
             "nms_iou": self.nms_iou_threshold,
+            "face_detect": self.face_detect_enabled and self.face_cascade is not None,
         }
 
     def status(self):
@@ -888,7 +981,7 @@ class JetsonCamera:
             boxes = list(self.last_boxes)
             scores = list(self.last_box_scores)
             return {
-                "ok": self.active and self.message == "Jetson Nano camera running",
+                "ok": self.active and self.message == _CAMERA_RUNNING_MSG,
                 "active": self.active,
                 "busy": True,
                 "count": self.last_count,
@@ -909,14 +1002,13 @@ class JetsonCamera:
                 "updated_at": self.last_updated_at,
                 "message": "Camera processing; returning last known vision state.",
                 "source": self.source,
-                "detector": "opencv-hog-enhanced",
+                "detector": "yolov4-tiny",
+                "backend": self.backend_name,
                 "width": self.width,
                 "height": self.height,
                 "stream_fps": self.stream_fps,
                 "detect_every": self.detect_every,
-                "detect_max_width": self.detect_max_width,
-                "detect_win_stride": self.detect_win_stride,
-                "detect_scale": self.detect_scale,
+                "yolo_input_size": self.yolo_input_size,
                 "min_person_height": self.min_person_height,
                 "nms_iou": self.nms_iou_threshold,
             }
@@ -926,6 +1018,20 @@ class JetsonCamera:
             return payload
         finally:
             self.lock.release()
+
+
+def list_camera_sources():
+    sources = []
+    if sys.platform.startswith("linux"):
+        import glob as _glob
+        for dev in sorted(_glob.glob("/dev/video*")):
+            sources.append({"value": dev, "label": dev})
+    else:
+        for i in range(8):
+            sources.append({"value": str(i), "label": "カメラ {0}".format(i)})
+    if not sources:
+        sources = [{"value": str(i), "label": "カメラ {0}".format(i)} for i in range(4)]
+    return sources
 
 
 def get_camera():
@@ -985,6 +1091,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.wfile.write("Content-Length: {0}\r\n\r\n".format(len(frame)).encode("ascii"))
         self.wfile.write(frame)
         self.wfile.write(b"\r\n")
+        self.wfile.flush()
 
     def send_camera_stream(self):
         parts = urlsplit(self.path)
@@ -1040,12 +1147,39 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif path == "/api/camera/stop":
                 get_camera().release()
                 self.send_json(get_camera().status())
+            elif path == "/api/camera/sources":
+                self.send_json({"sources": list_camera_sources()})
             elif path == "/camera.mjpg":
                 self.send_camera_stream()
             elif path == "/person-cutout.png":
                 self.send_person_cutout()
             else:
                 self.send_static(path)
+        except BrokenPipeError:
+            return
+        except Exception:
+            traceback.print_exc()
+            self.send_json({"ok": False, "message": "Internal server error"}, 500)
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                data = json.loads(body.decode("utf-8"))
+            except Exception:
+                data = {}
+
+            if path == "/api/camera/source":
+                source = str(data.get("source", "")).strip()
+                if not source:
+                    self.send_json({"ok": False, "message": "source が指定されていません"}, 400)
+                    return
+                status = get_camera().change_source(source)
+                self.send_json(status)
+            else:
+                self.send_error(404)
         except BrokenPipeError:
             return
         except Exception:
